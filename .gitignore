@@ -1,0 +1,18 @@
+# Maven
+target/
+
+# Portfolio state (keep trades.csv tracked)
+data/portfolio.json
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.project
+.classpath
+.settings/
+
+# Env / secrets
+.env
+*.key
+*.pem
