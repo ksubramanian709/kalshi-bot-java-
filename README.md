@@ -3,7 +3,7 @@
 Event-driven prediction market paper-trading bot for [Kalshi](https://kalshi.com).
 $100k mock portfolio, position sizing, P/L tracking. No real trades executed.
 
-Java 17 port of the Python `kalshi-bot` — identical behavior, env vars, output format, and strategy.
+Java 17 port of the Python `kalshi-bot` — same strategy, env vars, and output shape. **WebSocket mode** adds a **parallel feed backbone**: ticker messages are sharded by `market_ticker` across multiple worker threads so different markets process concurrently; **portfolio file I/O and buys stay serialized** behind one lock. **`--poll`** remains a single-threaded REST loop (no sharded workers).
 
 ## Requirements
 
@@ -27,8 +27,12 @@ Produces a fat JAR at `target/kalshi-bot-1.0-SNAPSHOT.jar`.
 ```bash
 export KALSHI_API_KEY_ID="your-key-id"
 export KALSHI_PRIVATE_KEY_PATH="$HOME/.config/kalshi/kalshi-private.pem"
+# Optional: parallel feed workers (default: max(2, logical_cpus/2), max 32)
+# export KALSHI_FEED_WORKERS=8
 java -jar target/kalshi-bot-1.0-SNAPSHOT.jar
 ```
+
+On startup, the line **`Feed workers: N`** confirms how many ticker consumer threads are running.
 
 ### Poll mode (REST only, no keys needed)
 
@@ -67,6 +71,7 @@ java -jar target/kalshi-bot-1.0-SNAPSHOT.jar --poll
 | `KALSHI_VALUE_PRINT_SEC` | `45` | Live value line interval |
 | `KALSHI_TICKER_COOLDOWN_SEC` | `5` | Per-ticker buy cooldown |
 | `KALSHI_MIN_PRICE_DELTA_CENTS` | `1` | Min price move to re-evaluate |
+| `KALSHI_FEED_WORKERS` | `max(2, cpus/2)` | WebSocket mode: sharded ticker worker threads (clamped 1–32) |
 | `KALSHI_MOMENTUM_WINDOW` | `20` | Momentum rolling window size |
 | `KALSHI_MOMENTUM_MIN_SAMPLES` | `4` | Min samples before momentum filter |
 | `KALSHI_MOMENTUM_REQUIRE_HISTORY` | `0` | `1` to block buys until enough history |
@@ -81,6 +86,17 @@ Buy YES when:
 Position sizing: 2% of portfolio base, adjusted by probability and time factors, capped at 5%.
 20% cash reserve, 15% max per series.
 
+## Concurrency (WebSocket mode)
+
+| Piece | Role |
+|-------|------|
+| **`ws-stream`** | Single thread: reads WebSocket, dispatches each ticker message to one of **N** bounded queues by `floorMod(ticker.hashCode(), N)`. |
+| **`ticker-worker-0` … `ticker-worker-(N-1)`** | Each drains its queue: applies ticks to `marketCache`, momentum / cooldown / min-delta checks, then may request a buy using a **snapshot** of the market row. **Per-ticker ordering** is preserved because a given ticker always maps to the same worker. |
+| **`marketDataLock`** (`ReentrantReadWriteLock`) | Workers take **read** locks on the hot path. **Housekeeping** (`runRestCycle`) takes a **write** lock while refreshing `universeTickers` and bulk `marketCache` updates so REST refresh does not race WebSocket merges. |
+| **`portfolioLock`** | Serializes `Portfolio.loadPortfolio` / `savePortfolio` and buy execution so concurrent workers cannot corrupt `data/portfolio.json`. |
+
+Housekeeping still pauses feed **readers** briefly while the write lock is held; buys never hold the market-data read lock during disk I/O.
+
 ## Data files
 
 - `data/portfolio.json` — current portfolio state (not committed)
@@ -90,10 +106,10 @@ Position sizing: 2% of portfolio base, adjusted by probability and time factors,
 
 ```
 src/main/java/com/kalshi/bot/
-├── Main.java            CLI + orchestration
+├── Main.java            CLI, sharded feed workers, locks, REST cycles
 ├── KalshiClient.java    REST client with retry
 ├── KalshiAuth.java      PSS-SHA256 WebSocket auth
-├── KalshiWebSocket.java Ticker stream
+├── KalshiWebSocket.java Ticker stream; dispatches to a Consumer per message
 ├── Strategy.java        Buy signal logic
 ├── Signal.java          Signal record
 ├── Portfolio.java       State, sizing, P/L

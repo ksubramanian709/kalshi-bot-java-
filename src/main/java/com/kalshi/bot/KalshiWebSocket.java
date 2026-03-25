@@ -9,10 +9,10 @@ import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 public class KalshiWebSocket {
@@ -29,11 +29,11 @@ public class KalshiWebSocket {
     }
 
     /**
-     * Blocking loop: connect, subscribe to ticker channel, enqueue matching messages.
+     * Blocking loop: connect, subscribe to ticker channel, dispatch matching messages.
      * Reconnects with exponential backoff on failure. Runs until thread is interrupted.
      */
     @SuppressWarnings("unchecked")
-    public static void streamTickers(BlockingQueue<Map<String, Object>> queue,
+    public static void streamTickers(Consumer<Map<String, Object>> onTickerMessage,
                                       Set<String> universeTickers,
                                       Supplier<Map<String, String>> getHeaders) {
         String wsUrl = websocketUrl();
@@ -68,7 +68,7 @@ public class KalshiWebSocket {
                         if (last) {
                             String raw = messageBuffer.toString();
                             messageBuffer.setLength(0);
-                            handleMessage(raw, queue, universeTickers);
+                            handleMessage(raw, onTickerMessage, universeTickers);
                         }
                         webSocket.request(1);
                         return null;
@@ -117,7 +117,7 @@ public class KalshiWebSocket {
     }
 
     @SuppressWarnings("unchecked")
-    private static void handleMessage(String raw, BlockingQueue<Map<String, Object>> queue,
+    private static void handleMessage(String raw, Consumer<Map<String, Object>> onTickerMessage,
                                        Set<String> universeTickers) {
         try {
             Map<String, Object> data = GSON.fromJson(raw, new TypeToken<Map<String, Object>>() {}.getType());
@@ -128,7 +128,7 @@ public class KalshiWebSocket {
                     Map<String, Object> tickerMsg = (Map<String, Object>) msgObj;
                     String t = (String) tickerMsg.get("market_ticker");
                     if (t != null && universeTickers.contains(t)) {
-                        queue.offer(tickerMsg);
+                        onTickerMessage.accept(tickerMsg);
                     }
                 }
             } else if ("error".equals(kind)) {
