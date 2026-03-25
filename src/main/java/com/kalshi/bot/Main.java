@@ -17,6 +17,7 @@ import java.util.function.Consumer;
                 + "WebSocket mode uses sharded ticker workers (see KALSHI_FEED_WORKERS); --poll is single-threaded.")
 public class Main implements Runnable {
 
+    /** Used only when {@code KALSHI_FAST_MARKET_SUBSET=1} (dev / smoke); default is full open universe. */
     private static final String[] SERIES_TO_SCAN = {"KXNBAGAME", "KXUCLGAME", "KXUCL", null};
     private static final double DEFAULT_HOUSEKEEPING_SEC = 300.0;
     private static final double DEFAULT_POLL_INTERVAL_SEC = 60.0;
@@ -121,33 +122,59 @@ public class Main implements Runnable {
         return raw.strip().isEmpty() ? null : raw.strip();
     }
 
-    private static boolean useFullMarketPagination() {
-        String v = KalshiClient.envOr("KALSHI_FULL_MARKET_UNIVERSE", "").toLowerCase();
+    /** Small series slice for quick runs; default is full pagination over all open markets. */
+    private static boolean useFastMarketSubset() {
+        String v = KalshiClient.envOr("KALSHI_FAST_MARKET_SUBSET", "").toLowerCase();
         return v.equals("1") || v.equals("true") || v.equals("yes");
     }
 
+    /**
+     * Kalshi {@code mve_filter}: {@code exclude} drops multivariate combo markets; {@code null} = omit query param.
+     */
+    private static String mveFilterForFetch() {
+        String v = KalshiClient.envOr("KALSHI_MVE_FILTER", "exclude").strip().toLowerCase();
+        if (v.isEmpty() || v.equals("none") || v.equals("omit")) return null;
+        if (v.equals("only") || v.equals("exclude")) return v;
+        return "exclude";
+    }
+
     private static List<Map<String, Object>> fetchUniqueMarkets() {
+        String mve = mveFilterForFetch();
         List<Map<String, Object>> allMarkets;
-        if (useFullMarketPagination()) {
-            allMarkets = KalshiClient.getAllMarkets(marketsStatusForApi());
-        } else {
-            System.out.println("[markets] Fast subset (SERIES_TO_SCAN + small open slice). " +
-                    "Export KALSHI_FULL_MARKET_UNIVERSE=1 for every open market (slow).");
+        if (useFastMarketSubset()) {
+            System.out.println("[markets] Fast subset (KALSHI_FAST_MARKET_SUBSET=1): SERIES_TO_SCAN + open slice.");
             System.out.flush();
             allMarkets = new ArrayList<>();
             for (String series : SERIES_TO_SCAN) {
                 List<Map<String, Object>> chunk = series != null
-                        ? KalshiClient.getMarkets(100, "open", series)
-                        : KalshiClient.getMarkets(200, "open", null);
+                        ? KalshiClient.getMarkets(100, "open", series, mve)
+                        : KalshiClient.getMarkets(200, "open", null, mve);
                 allMarkets.addAll(chunk);
             }
+        } else {
+            String mveLabel = mve != null ? mve : "off";
+            System.out.printf("[markets] Full open universe (paginated), binary YES/NO only, mve_filter=%s.%n", mveLabel);
+            System.out.println("[markets] Set KALSHI_FAST_MARKET_SUBSET=1 for a small dev slice instead.");
+            System.out.flush();
+            allMarkets = KalshiClient.getAllMarkets(marketsStatusForApi(), mve);
         }
 
         Set<String> seen = new LinkedHashSet<>();
         List<Map<String, Object>> unique = new ArrayList<>();
+        int skippedNonBinary = 0;
         for (Map<String, Object> m : allMarkets) {
             String t = (String) m.get("ticker");
-            if (t != null && seen.add(t)) unique.add(m);
+            if (t == null || !seen.add(t)) continue;
+            if (!KalshiClient.isBinaryMarket(m)) {
+                skippedNonBinary++;
+                continue;
+            }
+            unique.add(m);
+        }
+        if (skippedNonBinary > 0) {
+            System.out.printf("[markets] Kept %d binary markets; skipped %d non-binary (e.g. scalar O/U).%n",
+                    unique.size(), skippedNonBinary);
+            System.out.flush();
         }
         return unique;
     }

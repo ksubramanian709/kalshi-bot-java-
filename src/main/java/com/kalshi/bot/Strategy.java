@@ -9,6 +9,9 @@ public class Strategy {
     public static final int MAX_DAYS_TO_CLOSE = 30;
 
     public static Signal getSignal(Map<String, Object> market) {
+        if (!KalshiClient.isBinaryMarket(market)) {
+            return new Signal("hold", "Not binary (scalar/threshold markets excluded)");
+        }
         Integer prob = KalshiClient.getYesProbability(market);
         Integer days = KalshiClient.daysUntilClose(market);
 

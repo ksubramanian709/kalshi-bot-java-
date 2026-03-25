@@ -83,12 +83,16 @@ public class KalshiClient {
 
     // ── Public REST methods ───────────────────────────────────────────
 
+    /**
+     * @param mveFilter {@code exclude} = no multivariate combo markets; {@code only} = only those; {@code null} = omit param
+     */
     @SuppressWarnings("unchecked")
-    public static List<Map<String, Object>> getMarkets(int limit, String status, String seriesTicker) {
+    public static List<Map<String, Object>> getMarkets(int limit, String status, String seriesTicker, String mveFilter) {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("limit", String.valueOf(Math.min(Math.max(1, limit), 1000)));
         if (status != null && !status.isEmpty()) params.put("status", status);
         if (seriesTicker != null && !seriesTicker.isEmpty()) params.put("series_ticker", seriesTicker);
+        if (mveFilter != null && !mveFilter.isEmpty()) params.put("mve_filter", mveFilter);
         boolean quiet = isQuiet();
         HttpResponse<String> resp = getWithRetry(baseUrl() + "/markets", params, 30, quiet, 15);
         Map<String, Object> body = GSON.fromJson(resp.body(), new TypeToken<Map<String, Object>>() {}.getType());
@@ -96,13 +100,18 @@ public class KalshiClient {
         return markets instanceof List ? (List<Map<String, Object>>) markets : List.of();
     }
 
+    public static List<Map<String, Object>> getMarkets(int limit, String status, String seriesTicker) {
+        return getMarkets(limit, status, seriesTicker, null);
+    }
+
     public static List<Map<String, Object>> getMarkets() {
-        return getMarkets(200, "open", null);
+        return getMarkets(200, "open", null, null);
     }
 
     @SuppressWarnings("unchecked")
     public static List<Map<String, Object>> getAllMarkets(String status, String seriesTicker,
-                                                          int pageLimit, Integer maxPagesOverride) {
+                                                          int pageLimit, Integer maxPagesOverride,
+                                                          String mveFilter) {
         pageLimit = Math.min(Math.max(1, pageLimit), 1000);
         int maxPages = maxPagesOverride != null ? maxPagesOverride
                 : Integer.parseInt(envOr("KALSHI_MARKETS_MAX_PAGES", "500"));
@@ -113,8 +122,9 @@ public class KalshiClient {
 
         if (!quiet) {
             String st = (status != null && !status.isEmpty()) ? status : "(any status)";
-            System.out.printf("[markets] Paginating GET /markets (status='%s', max %d pages × %d)…%n",
-                    st, maxPages, pageLimit);
+            String mve = (mveFilter != null && !mveFilter.isEmpty()) ? mveFilter : "(none)";
+            System.out.printf("[markets] Paginating GET /markets (status='%s', mve_filter=%s, max %d pages × %d)…%n",
+                    st, mve, maxPages, pageLimit);
             System.out.flush();
         }
 
@@ -123,6 +133,7 @@ public class KalshiClient {
             params.put("limit", String.valueOf(pageLimit));
             if (status != null && !status.isEmpty()) params.put("status", status);
             if (seriesTicker != null && !seriesTicker.isEmpty()) params.put("series_ticker", seriesTicker);
+            if (mveFilter != null && !mveFilter.isEmpty()) params.put("mve_filter", mveFilter);
             if (cursor != null) params.put("cursor", cursor);
             HttpResponse<String> resp = getWithRetry(baseUrl() + "/markets", params, 60, quiet, 15);
             Map<String, Object> payload = GSON.fromJson(resp.body(), new TypeToken<Map<String, Object>>() {}.getType());
@@ -147,7 +158,12 @@ public class KalshiClient {
     }
 
     public static List<Map<String, Object>> getAllMarkets(String status) {
-        return getAllMarkets(status, null, 1000, null);
+        return getAllMarkets(status, null, 1000, null, null);
+    }
+
+    /** Open markets, all pages, optional multivariate filter (same as GET /markets query). */
+    public static List<Map<String, Object>> getAllMarkets(String status, String mveFilter) {
+        return getAllMarkets(status, null, 1000, null, mveFilter);
     }
 
     @SuppressWarnings("unchecked")
@@ -238,6 +254,19 @@ public class KalshiClient {
         if (dt == null) return null;
         long days = ChronoUnit.DAYS.between(Instant.now().atOffset(ZoneOffset.UTC), dt);
         return (int) days;
+    }
+
+    /**
+     * Kalshi {@code market_type}: {@code binary} = single YES/NO proposition (e.g. “Will X happen?”);
+     * {@code scalar} = threshold / O‑U style (e.g. points O/U). Missing {@code market_type} treated as binary for older payloads.
+     */
+    public static boolean isBinaryMarket(Map<String, Object> market) {
+        if (market == null) return false;
+        Object mt = market.get("market_type");
+        if (mt == null || mt.toString().isBlank()) return true;
+        String s = mt.toString().trim();
+        if ("scalar".equalsIgnoreCase(s)) return false;
+        return "binary".equalsIgnoreCase(s);
     }
 
     public static boolean isSettled(Map<String, Object> market) {

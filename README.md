@@ -61,7 +61,8 @@ java -jar target/kalshi-bot-1.0-SNAPSHOT.jar --poll
 | `KALSHI_USE_DEMO` | — | Set to `1` for demo API |
 | `KALSHI_REST_URL` | production | Override REST base URL |
 | `KALSHI_WS_URL` | production | Override WebSocket URL |
-| `KALSHI_FULL_MARKET_UNIVERSE` | `0` | `1` to paginate all open markets |
+| `KALSHI_FAST_MARKET_SUBSET` | `0` | `1` for a small NBA/UCL slice (quick dev runs only) |
+| `KALSHI_MVE_FILTER` | `exclude` | Kalshi `mve_filter`: `exclude` = no multivariate combos; `only` / `none` / `omit` |
 | `KALSHI_MARKETS_STATUS` | `open` | Market status filter (empty = any) |
 | `KALSHI_MARKETS_MAX_PAGES` | `500` | Max pages for full pagination |
 | `KALSHI_MARKETS_PAGE_DELAY_SEC` | `0.25` | Delay between pages |
@@ -76,9 +77,15 @@ java -jar target/kalshi-bot-1.0-SNAPSHOT.jar --poll
 | `KALSHI_MOMENTUM_MIN_SAMPLES` | `4` | Min samples before momentum filter |
 | `KALSHI_MOMENTUM_REQUIRE_HISTORY` | `0` | `1` to block buys until enough history |
 
+## Market universe (default)
+
+- **All open markets**, paginated (up to `KALSHI_MARKETS_MAX_PAGES` × page size). Slow on first load; use `KALSHI_FAST_MARKET_SUBSET=1` for a tiny slice when testing.
+- **Binary YES/NO only** (`market_type == binary` from the API). **Scalar** markets (threshold / over–under style, e.g. player points lines) are **skipped** — same idea as trading “will Trump say X?” moneylines, not stat props.
+- **Multivariate combos** excluded by default via `mve_filter=exclude` on `/markets` (override with `KALSHI_MVE_FILTER`).
+
 ## Strategy
 
-Buy YES when:
+Buy YES on **binary** markets when:
 - Implied probability 60–85%
 - Market closes within 30 days
 - Momentum filter passes (positive mean step-return)
